@@ -1,0 +1,79 @@
+name: Build UT Tabel v23 (Windows)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'UT_Tabel_v23_GitHub/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: UT_Tabel_v23_GitHub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Check source package
+        shell: pwsh
+        run: |
+          @'
+          import ast
+          import subprocess
+          from pathlib import Path
+          allowed = set(["README.md",".gitignore",".github/workflows/build.yml","UT_Tabel_v23_GitHub/app.py","UT_Tabel_v23_GitHub/cli.py","UT_Tabel_v23_GitHub/requirements.txt","UT_Tabel_v23_GitHub/run_from_python.bat","UT_Tabel_v23_GitHub/README.md","UT_Tabel_v23_GitHub/core/__init__.py","UT_Tabel_v23_GitHub/core/absence.py","UT_Tabel_v23_GitHub/core/collect.py","UT_Tabel_v23_GitHub/core/dicts.py","UT_Tabel_v23_GitHub/core/feedback.py","UT_Tabel_v23_GitHub/core/norm.py","UT_Tabel_v23_GitHub/core/refs.py","UT_Tabel_v23_GitHub/core/report.py","UT_Tabel_v23_GitHub/core/sources_check.py","UT_Tabel_v23_GitHub/core/stage1.py","UT_Tabel_v23_GitHub/core/stage2.py","UT_Tabel_v23_GitHub/core/structure.py","UT_Tabel_v23_GitHub/core/templates.py","UT_Tabel_v23_GitHub/core/tpl2.py","UT_Tabel_v23_GitHub/core/xlio.py","UT_Tabel_v23_GitHub/tests/test_absence.py"])
+          files = set(subprocess.check_output(['git','-C','..','ls-files','-z']).decode('utf-8').split('\0')) - {''}
+          if files - allowed:
+              raise SystemExit('Unexpected tracked files; review repository before building.')
+          t = ast.parse(Path('core/xlio.py').read_text(encoding='utf-8'))
+          n = [n for n in t.body if isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id == 'BUILTIN_PW' for x in n.targets)]
+          assert len(n) == 1 and ast.literal_eval(n[0].value) == [], 'Embedded passwords are forbidden'
+          assert Path('core/absence.py').is_file(), 'v23 absence module is missing'
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m compileall -q app.py cli.py core tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install dependencies
+        run: python -m pip install --only-binary=:all: -r requirements.txt
+      - name: Verify dependencies
+        run: |
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import numpy, PySide6.QtWidgets, python_calamine, msoffcrypto, openpyxl, PyInstaller; import app; import core.absence; print('Imports OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build executable without working dictionaries
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name UT_Tabel app.py
+      - name: Verify artifact
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+          p = Path('dist/UT_Tabel.exe')
+          assert p.is_file() and p.stat().st_size > 1024
+          with p.open('rb') as f:
+              assert f.read(2) == b'MZ'
+          a = CArchiveReader(str(p))
+          assert not any(n.lower().endswith(('.xlsx','.xlsb','.xlsm','.xls')) for n in a.toc), 'Workbook unexpectedly embedded'
+          pyz_name = next(n for n in a.toc if n.lower().endswith('.pyz'))
+          pyz = a.open_embedded_archive(pyz_name)
+          assert 'core.absence' in pyz.toc, 'v23 absence module not bundled'
+          print('Executable and v23 module verified')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash dist/UT_Tabel.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UT_Tabel_v23_Windows
+          path: UT_Tabel_v23_GitHub/dist/UT_Tabel.exe
+          if-no-files-found: error
+          retention-days: 7
